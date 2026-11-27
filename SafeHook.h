@@ -22,7 +22,17 @@
 #endif
 
 #if !defined(SAFEHOOK_TEST)
-#define SAFEHOOK_TEST 0
+	#define SAFEHOOK_TEST 0
+#endif
+
+#if !defined(SAFEHOOK_DEBUG)
+	#define SAFEHOOK_DEBUG 0
+#endif
+
+#if SAFEHOOK_DEBUG
+	#define SAFEHOOK_DB_BREAK() __debugbreak()
+#else
+	#define SAFEHOOK_DB_BREAK()
 #endif
 
 #if defined(_M_X64) || defined(__x86_64__) || defined(__amd64__)
@@ -234,9 +244,12 @@ namespace SafeHook
 
 		String(const String& other) : m_data(nullptr), m_length(other.m_length), m_capacity(0)
 		{
-			reallocateString(m_length + 1);
-			memcpy(m_data, other.m_data, m_length);
-			m_data[m_length] = '\0';
+			if (other.m_data && m_length > 0)
+			{
+				reallocateString(m_length + 1);
+				memcpy(m_data, other.m_data, m_length);
+				m_data[m_length] = '\0';
+			}
 		}
 
 		String(String&& other) noexcept : m_data(other.m_data), m_length(other.m_length), m_capacity(other.m_capacity)
@@ -256,10 +269,15 @@ namespace SafeHook
 		String& operator=(const char* str)
 		{
 			freeString();
-			m_length = (unsigned int)strlen(str);
-			reallocateString(m_length + 1);
-			memcpy(m_data, str, m_length);
-			m_data[m_length] = '\0';
+			m_length = 0;
+			m_capacity = 0;
+			if (str)
+			{
+				m_length = (unsigned int)strlen(str);
+				reallocateString(m_length + 1);
+				memcpy(m_data, str, m_length);
+				m_data[m_length] = '\0';
+			}
 			return *this;
 		}
 
@@ -269,9 +287,13 @@ namespace SafeHook
 			{
 				freeString();
 				m_length = other.m_length;
-				reallocateString(m_length + 1);
-				memcpy(m_data, other.m_data, m_length);
-				m_data[m_length] = '\0';
+				m_capacity = 0;
+				if (other.m_data && m_length > 0)
+				{
+					reallocateString(m_length + 1);
+					memcpy(m_data, other.m_data, m_length);
+					m_data[m_length] = '\0';
+				}
 			}
 			return *this;
 		}
@@ -402,9 +424,21 @@ namespace SafeHook
 
 		void shrink_to_fit()
 		{
-			if (m_length < m_capacity)
+			if (m_length == 0)
 			{
-				reallocateString(m_length + 1);
+				freeString();
+				m_capacity = 0;
+			}
+			else if (m_length + 1 < m_capacity)
+			{
+				char* oldData = m_data;
+				allocateString(m_length + 1);
+				if (oldData)
+				{
+					memcpy(m_data, oldData, m_length);
+					delete[] oldData;
+				}
+				m_data[m_length] = '\0';
 			}
 		}
 
@@ -471,26 +505,32 @@ namespace SafeHook
 		// Returns -1 if not found
 		size_t find(const char* str, size_t pos = 0) const
 		{
-			if (pos >= m_length)
-				return -1;
+			if (!str || !m_data || pos >= m_length)
+				return (size_t)-1;
 
 			size_t strLen = strlen(str);
-			size_t len = m_length;
-			
-			for (int i = 0; i < int(len - pos); i++)
+			if (strLen == 0)
+				return pos;
+			if (strLen > m_length - pos)
+				return (size_t)-1;
+
+			size_t limit = m_length - strLen;
+			for (size_t i = pos; i <= limit; ++i)
 			{
-				if (i >= int((len - pos) - strLen)) // out of bounds
-					return -1;
-
 				bool found = true;
-				if (tolower(str[i]) != tolower(m_data[pos + i]))
-					found = false;
-
+				for (size_t j = 0; j < strLen; ++j)
+				{
+					if (tolower((unsigned char)str[j]) != tolower((unsigned char)m_data[i + j]))
+					{
+						found = false;
+						break;
+					}
+				}
 				if (found)
-					return pos + i;
+					return i;
 			}
 
-			return -1;
+			return (size_t)-1;
 		}
 
 		int format(const char* fmt, ...)
@@ -507,7 +547,10 @@ namespace SafeHook
 
 		int format(const char* fmt, va_list args)
 		{
-			int length = _vscprintf(fmt, args); // +1 for null terminator
+			int length = _vscprintf(fmt, args);
+			if (length < 0)
+				return -1;
+
 			resize(length);
 
 			return vsnprintf_s(m_data, m_capacity, m_length, fmt, args);
@@ -553,12 +596,15 @@ namespace SafeHook
 			if (m_length != other.m_length)
 				return false;
 
-			return _stricmp(m_data, other.m_data) == 0;
+			return _stricmp(c_str(), other.c_str()) == 0;
 		}
 
 		bool operator==(const char* str) const
 		{
-			return _stricmp(m_data, str) == 0;
+			if (!str)
+				return false;
+
+			return _stricmp(c_str(), str) == 0;
 		}
 
 		bool operator!=(const String& other) const
@@ -720,23 +766,27 @@ namespace SafeHook
 #define SAFEHOOK_THROW(msg) \
 		do                      \
 		{                       \
+			SAFEHOOK_DB_BREAK();\
 			std::abort();       \
 		} while (0)
 #define SAFEHOOK_THROW_FORMAT(msg, ...) \
 		do                                  \
 		{                                   \
+			SAFEHOOK_DB_BREAK();			\
 			std::abort();                   \
 		} while (0)
 #define SAFEHOOK_REPORT_HERE(msg, ...) \
 		do                                 \
 		{                                  \
+			SAFEHOOK_DB_BREAK();			\
 			std::abort();                  \
 		} while (0)
 #define SAFEHOOK_CATCH(e) \
-		catch (const SafeHook::Exception &e) { std::abort(); }
+		catch (const SafeHook::Exception &e) { SAFEHOOK_DB_BREAK(); std::abort(); }
 #define SAFEHOOK_CATCH_RET(e)            \
 		catch (const SafeHook::Exception &e) \
 		{                                    \
+			SAFEHOOK_DB_BREAK();			\
 			std::abort();                    \
 			return;                          \
 		}
@@ -750,7 +800,7 @@ namespace SafeHook
 			throw except;                                            \
 		} while (0)
 	// Also reports function where the exception was thrown, and the line number
-#define SAFEHOOK_REPORT_HERE(msg, ...) SAFEHOOK_THROW_FORMAT(__FUNCTION__##": "##msg, __VA_ARGS__)
+#define SAFEHOOK_REPORT_HERE(msg, ...) SAFEHOOK_THROW_FORMAT(__FUNCTION__ ": " msg, __VA_ARGS__)
 #define SAFEHOOK_CATCH(e) \
 		catch (const SafeHook::Exception &e) { SafeHook::ReportException(e); }
 #define SAFEHOOK_CATCH_RET(e)            \
@@ -759,6 +809,16 @@ namespace SafeHook
 			SafeHook::ReportException(e);    \
 			return;                          \
 		}
+#endif
+#if defined(_WIN32)
+	#define SAFEHOOK_SAFE_OP(x) \
+		do \
+		{ \
+			__try { x } \
+			__except (EXCEPTION_EXECUTE_HANDLER) { SafeHook::SilentReport("SEH Hardware-Exception was thrown at %s, in %s (line: %d)\n", __FUNCTION__, __FILE__, __LINE__); } \
+		} while (0)
+#else
+	#define SAFEHOOK_SAFE_OP(x) x
 #endif
 
 #define CHECK_ERROR(disasm)                           \
@@ -929,7 +989,7 @@ namespace SafeHook
 		T* m_end = nullptr;	 // allocated end
 		T* m_last = nullptr; // last element
 
-		using isPtr = std::is_pointer<T>::value_type;
+		using isPtr = typename std::is_pointer<T>::value_type;
 
 		// Allocates memory for the vector
 		// Will potentially grow exponentially if newCapacity is 0
@@ -944,13 +1004,15 @@ namespace SafeHook
 
 			size_t sz = size();
 
-			m_data = new T[newCapacity];
+			T* newData = static_cast<T*>(::operator new(newCapacity * sizeof(T)));
 			if (oldData)
 			{
-				MoveElems(m_data, oldData, sz);
-				delete[] oldData;
+				MoveElems(newData, oldData, sz);
+				DestructElems(oldData, oldData + sz);
+				::operator delete(oldData);
 			}
 
+			m_data = newData;
 			m_last = m_data + sz;
 			m_end = m_data + newCapacity;
 		}
@@ -959,7 +1021,8 @@ namespace SafeHook
 		{
 			if (m_data)
 			{
-				delete[] m_data;
+				DestructElems(m_data, m_last);
+				::operator delete(m_data);
 				m_data = nullptr;
 				m_last = nullptr;
 				m_end = nullptr;
@@ -1006,7 +1069,7 @@ namespace SafeHook
 			}
 		}
 
-		void MoveElems(T* dest, const T* src, size_t count)
+		void MoveElems(T* dest, T* src, size_t count)
 		{
 			if (!isPtr())
 			{
@@ -1015,7 +1078,7 @@ namespace SafeHook
 			}
 			else
 			{
-				memcpy(dest, src, count * sizeof(T));
+				memmove(dest, src, count * sizeof(T));
 			}
 		}
 
@@ -1049,7 +1112,6 @@ namespace SafeHook
 
 		~Vector()
 		{
-			DestructElems(m_data, m_last);
 			destroy();
 		}
 
@@ -1109,9 +1171,13 @@ namespace SafeHook
 
 		void resize(size_t newSize)
 		{
+			size_t oldSize = size();
 			if (newSize > capacity())
 				reallocate(newSize);
-			else if (newSize < size())
+
+			if (newSize > oldSize)
+				ConstructElems(m_data + oldSize, m_data + newSize);
+			else if (newSize < oldSize)
 				DestructElems(m_data + newSize, m_last);
 
 			m_last = m_data + newSize;
@@ -1147,27 +1213,47 @@ namespace SafeHook
 
 		void insert(size_t index, const T& value)
 		{
-			if (index > size())
+			size_t sz = size();
+			if (index > sz)
 				return;
 
-			if (size() >= capacity())
+			if (sz >= capacity())
 				reallocate();
 
-			MoveElems(m_data + index + 1, m_data + index, size() - index);
-			new (m_data + index) T(value);
+			if (index == sz)
+			{
+				new (m_last) T(value);
+			}
+			else
+			{
+				new (m_last) T(std::move(m_data[sz - 1]));
+				for (size_t i = sz - 1; i > index; --i)
+					m_data[i] = std::move(m_data[i - 1]);
+				m_data[index] = value;
+			}
 			++m_last;
 		}
 
 		void insert(size_t index, T&& value)
 		{
-			if (index > size())
+			size_t sz = size();
+			if (index > sz)
 				return;
 
-			if (size() >= capacity())
+			if (sz >= capacity())
 				reallocate();
 
-			MoveElems(m_data + index + 1, m_data + index, size() - index);
-			new (m_data + index) T(std::move(value));
+			if (index == sz)
+			{
+				new (m_last) T(std::move(value));
+			}
+			else
+			{
+				new (m_last) T(std::move(m_data[sz - 1]));
+				for (size_t i = sz - 1; i > index; --i)
+					m_data[i] = std::move(m_data[i - 1]);
+				m_data[index] = std::move(value);
+			}
 			++m_last;
 		}
 
@@ -1185,6 +1271,7 @@ namespace SafeHook
 
 		void fill(const T& value, size_t count)
 		{
+			clear();
 			if (count > capacity())
 				reallocate(count);
 
@@ -1241,13 +1328,15 @@ namespace SafeHook
 
 		void erase(size_t index)
 		{
-			if (index >= size())
+			size_t sz = size();
+			if (index >= sz)
 				return;
 
-			DestructElems(m_data + index, m_data + index + 1);
-			MoveElems(m_data + index, m_data + index + 1, size() - index - 1);
+			for (size_t i = index; i + 1 < sz; ++i)
+				m_data[i] = std::move(m_data[i + 1]);
 
 			--m_last;
+			DestructElems(m_last, m_last + 1);
 		}
 
 		void erase(T* element)
@@ -1286,14 +1375,9 @@ namespace SafeHook
 
 		if (Thread32First(hSnapshot, &te))
 		{
-			while ((te.th32OwnerProcessID != curProcessId) && Thread32Next(hSnapshot, &te))
-			{
-				(void)0;
-			}; // Skip threads that don't belong to the current process
-
 			do
 			{
-				if (te.th32ThreadID != curThreadId)
+				if (te.th32OwnerProcessID == curProcessId && te.th32ThreadID != curThreadId)
 					threadIds.push_back(te.th32ThreadID);
 
 			} while (Thread32Next(hSnapshot, &te));
@@ -1386,14 +1470,9 @@ namespace SafeHook
 
 		if (Thread32First(hSnapshot, &te))
 		{
-			while (te.th32OwnerProcessID != curProcessId && Thread32Next(hSnapshot, &te))
-			{
-				(void)0;
-			}; // Skip threads that don't belong to the current process
-
 			do
 			{
-				if (te.th32ThreadID != curThreadId)
+				if (te.th32OwnerProcessID == curProcessId && te.th32ThreadID != curThreadId)
 				{
 					HANDLE hThread = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_SET_CONTEXT, FALSE, te.th32ThreadID);
 					if (hThread)
@@ -1453,8 +1532,8 @@ namespace SafeHook
 			case sizeof(uint64_t): // jmp [rip+0] -> 0xFF 0x25 00 00 00 00 >> ## ## ## ## ## ## ## ##
 				return 14;
 #else
-			case sizeof(uint64_t): // jmp [eip+0] -> 0xFF 0x25 00 00 00 00 >> ## ## ## ##
-				return 10;
+			case sizeof(uint64_t): // on x86, jmp rel32 wraps the full 4GB address space
+				return 5;
 #endif
 			default:
 				break;
@@ -1484,15 +1563,21 @@ namespace SafeHook
 
 		if (char* space = strchr(moduleName, ' '); space) // if we have space in a module name, we should be quoting it
 		{
-			memmove(moduleName + 1, moduleName, strlen(moduleName)); // give some space for quotes
-			moduleName[0] = '\"';
-			moduleName[strlen(moduleName)] = '\"';
+			size_t len = strlen(moduleName);
+			if (len + 3 <= sizeof(moduleName))
+			{
+				memmove(moduleName + 1, moduleName, len); // give some space for quotes
+				moduleName[0] = '\"';
+				moduleName[len + 1] = '\"';
+				moduleName[len + 2] = '\0';
+			}
 		}
 
 		uintptr_t diff = (uintptr_t)address.get() - (uintptr_t)hModule;
 		if (diff > 0)
 		{
-			sprintf_s(moduleName, sizeof(moduleName), "%s+0x%X", moduleName, diff);
+			size_t len = strlen(moduleName);
+			sprintf_s(moduleName + len, sizeof(moduleName) - len, "+0x%llX", (unsigned long long)diff);
 			return moduleName;
 		}
 
@@ -1504,21 +1589,14 @@ namespace SafeHook
 	{
 		if (address == 0)
 			return false;
-
-#if defined(_WIN32)
-		__try
-		{
+			
+		bool success = false;
+		SAFEHOOK_SAFE_OP(
 			outValue = *(const uintptr_t*)address;
-			return true;
-		}
-		__except (EXCEPTION_EXECUTE_HANDLER)
-		{
-			return false;
-		}
-#else
-		outValue = *(const uintptr_t*)address;
-		return true;
-#endif
+			success = true;
+		);
+		
+		return success;
 	}
 
 	// Function that works the same as Cheat Engine's address getter
@@ -1866,7 +1944,7 @@ namespace SafeHook
 			Vector<Page> m_pages;
 
 		public:
-			AllocationRegion() : m_baseAddress(nullptr), m_size(0) {}
+			AllocationRegion() : m_baseAddress(nullptr), m_size(0), m_allocRefCount(0) {}
 			~AllocationRegion()
 			{
 				deinit();
@@ -1903,35 +1981,82 @@ namespace SafeHook
 				if (!size)
 					return false;
 
-				// while (range(from, base) <= 0x7FFF0000) { ...; base += mbi.RegionSize; }
-				for (SafeAddress base = from; from.DistRangeOf(base, 0x7FFF0000);)
+				auto tryAllocAt = [&](uintptr_t candidate) -> bool
 				{
-					MEMORY_BASIC_INFORMATION mbi{ 0 };
-					if (!VirtualQuery((LPCVOID)base.get(), &mbi, sizeof(mbi)))
+					m_baseAddress = VirtualAlloc((LPVOID)candidate, size, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE);
+					if (!m_baseAddress)
 						return false;
 
-					if (mbi.State == MEM_FREE && mbi.RegionSize >= size)
+					m_size = size;
+					m_allocRefCount = 0;
+
+					m_pages.reserve(size / PAGE_SIZE);
+					for (size_t i = 0; i < size / PAGE_SIZE; ++i)
 					{
-						m_baseAddress = VirtualAlloc((LPVOID)base.get(), size, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE);
-						if (!m_baseAddress)
-							return false;
+						Page page;
+						page.init((void*)align((uintptr_t)m_baseAddress + i * PAGE_SIZE, PAGE_SIZE), PAGE_SIZE);
 
-						m_size = size;
-						m_allocRefCount = 0;
-
-						m_pages.reserve(size / PAGE_SIZE);
-						for (size_t i = 0; i < size / PAGE_SIZE; ++i)
-						{
-							Page page;
-							page.init((void*)align((uintptr_t)m_baseAddress + i * PAGE_SIZE, PAGE_SIZE), PAGE_SIZE);
-
-							m_pages.push_back(std::move(page));
-						}
-
-						return true;
+						m_pages.push_back(std::move(page));
 					}
 
-					base += (uintptr_t)mbi.RegionSize;
+					return true;
+				};
+
+				const size_t gran = VIRTUAL_PAGE_SIZE ? VIRTUAL_PAGE_SIZE : 0x10000;
+				const uintptr_t maxRange = 0x7FFF0000;
+				const uintptr_t minAddr = from.get() > maxRange ? (from.get() - maxRange) : 0;
+				const uintptr_t maxAddr = from.get() + maxRange;
+
+				// Search forward from `from`
+				for (uintptr_t addr = from.get(); addr <= maxAddr;)
+				{
+					MEMORY_BASIC_INFORMATION mbi{ 0 };
+					if (!VirtualQuery((LPCVOID)addr, &mbi, sizeof(mbi)))
+						break;
+
+					if (mbi.State == MEM_FREE)
+					{
+						uintptr_t candidate = align((uintptr_t)mbi.BaseAddress, gran);
+						uintptr_t regionEnd = (uintptr_t)mbi.BaseAddress + mbi.RegionSize;
+						if (candidate >= minAddr && candidate <= maxAddr && candidate + size <= regionEnd)
+						{
+							if (tryAllocAt(candidate))
+								return true;
+						}
+					}
+
+					uintptr_t next = (uintptr_t)mbi.BaseAddress + mbi.RegionSize;
+					if (next <= addr)
+						break;
+					addr = next;
+				}
+
+				// Search backward from `from`
+				for (uintptr_t addr = from.get(); addr > minAddr;)
+				{
+					MEMORY_BASIC_INFORMATION mbi{ 0 };
+					if (!VirtualQuery((LPCVOID)addr, &mbi, sizeof(mbi)))
+						break;
+
+					if (mbi.State == MEM_FREE)
+					{
+						uintptr_t regionStart = (uintptr_t)mbi.BaseAddress;
+						uintptr_t regionEnd = regionStart + mbi.RegionSize;
+						if (regionEnd >= size)
+						{
+							uintptr_t candidate = (regionEnd - size) & ~(gran - 1);
+							if (candidate >= regionStart && candidate >= minAddr && candidate <= maxAddr)
+							{
+								if (tryAllocAt(candidate))
+									return true;
+							}
+						}
+					}
+
+					uintptr_t base = (uintptr_t)mbi.BaseAddress;
+					if (base == 0 || base <= minAddr)
+						break;
+					addr = base - 1;
 				}
 
 				return false;
@@ -2202,7 +2327,7 @@ namespace SafeHook
 			this->size = 0;
 		}
 
-		scoped_unprotect(SafeAddress address, size_t size)
+		scoped_unprotect(SafeAddress address, size_t size) : address(uintptr_t(0)), size(0), old_protect(0)
 		{
 			unprotect(address, size);
 		}
@@ -2213,24 +2338,40 @@ namespace SafeHook
 		}
 	};
 
+	namespace detail
+	{
+		template <typename T>
+		SAFEHOOK_NOINLINE void CallWithCppCatch(T& func, const char* contextName)
+		{
+			try
+			{
+				func();
+			}
+			catch (const SafeHook::Exception& e)
+			{
+				ReportException(e);
+			}
+			catch (...)
+			{
+				SilentReport("Unknown exception occurred in %s!\n", contextName);
+			}
+		}
+
+		template <typename T>
+		SAFEHOOK_NOINLINE void CallWithSEH(T& func, const char* contextName)
+		{
+			SAFEHOOK_SAFE_OP(
+				CallWithCppCatch(func, contextName);
+			);
+		}
+	}
+
 	// Executes a function while holding a slim lock to ensure thread safety and prevent race conditions.
 	template <typename T>
 	SAFEHOOK_FORCEINLINE void Sync(T func)
 	{
 		scoped_slim_lock scopedLock(&g_slimLock);
-		
-		try
-		{
-			func();
-		}
-		catch (const SafeHook::Exception& e)
-		{
-			ReportException(e);
-		}
-		catch (...)
-		{
-			SilentReport("Unknown exception occurred in Sync!\n");
-		}
+		detail::CallWithSEH(func, "Sync");
 	}
 
 	// Executes a function while holding a slim lock and suspends all threads besides the main one
@@ -2239,39 +2380,16 @@ namespace SafeHook
 	{
 		scoped_slim_lock scopedLock(&g_slimLock);
 		Vector<DWORD> threadIds;
+		auto invoke = [&]() { func(threadIds); };
 		if (EnumerateThreads(threadIds))
 		{
 			SuspendThreads(threadIds);
-			
-			try
-			{
-				func(threadIds);
-			}
-			catch (const SafeHook::Exception& e)
-			{
-				ReportException(e);
-			}
-			catch (...)
-			{
-				SilentReport("Unknown exception occurred in SyncLock!\n");
-			}
-
+			detail::CallWithSEH(invoke, "SyncLock");
 			ResumeThreads(threadIds);
 		}
 		else
 		{
-			try
-			{
-				func(threadIds);
-			}
-			catch (const SafeHook::Exception& e)
-			{
-				ReportException(e);
-			}
-			catch (...)
-			{
-				SilentReport("Unknown exception occurred in SyncLock!\n");
-			}
+			detail::CallWithSEH(invoke, "SyncLock");
 		}
 	}
 
@@ -2377,7 +2495,7 @@ namespace SafeHook
 	public:
 		scoped_backup() : address(uintptr_t(0)), size(0), backup(nullptr) {}
 
-		scoped_backup(SafeAddress address, size_t size) : address(address), size(size)
+		scoped_backup(SafeAddress address, size_t size) : address(address), size(size), backup(nullptr)
 		{
 			store(address, size);
 		}
@@ -2471,15 +2589,15 @@ namespace SafeHook
 		}
 		else
 		{
-			if (disasm.opcode == 0xFF && disasm.flags & F_MODRM)
+			if (disasm.opcode == 0xFF && (disasm.flags & F_MODRM))
 			{
-				switch (disasm.modrm & 0x38)
+				if ((disasm.modrm & 0xC7) == 0x15 || (disasm.modrm & 0xC7) == 0x25) // call/jmp [mem32] or [rip+disp32]
 				{
-					case 0x10: // call
-					case 0x20: // jmp
-						return *(uintptr_t*)(address.get() + disasm.len + (int)disasm.imm.imm32);
-					default:
-						break;
+#if SAFEHOOK_X64
+					return *(uintptr_t*)(address.get() + disasm.len + (int32_t)disasm.disp.disp32);
+#else
+					return *(uintptr_t*)(uintptr_t)disasm.disp.disp32;
+#endif
 				}
 			}
 			else
@@ -2805,47 +2923,47 @@ namespace SafeHook
 	// Make a jump in the source address to the destination address. Returns the previous destination of the jump.
 	inline uintptr_t MakeJMP(SafeAddress src, SafeAddress dst, bool vp = true)
 	{
-		uintptr_t prev = GetBranchDestination(src);
-		size_t typeSize = GetDistanceTypeSize(src, dst);
+		hde_s disasm = { 0 };
+		HDE_DISASM((uint8_t*)src.get(), &disasm);
+		uintptr_t prev = (disasm.flags & F_ERROR) ? 0 : GetBranchDestination(src);
+
+		intptr_t rel2 = (intptr_t)(dst.get() - (src.get() + 2));
+		intptr_t rel5 = (intptr_t)(dst.get() - (src.get() + 5));
 
 		scoped_unprotect x;
 
-		switch (typeSize)
+		if (rel2 >= INT8_MIN && rel2 <= INT8_MAX)
 		{
-			case sizeof(uint8_t) :
-			{
-				if (vp)
-					x.unprotect(src.get(), 2);
+			if (vp)
+				x.unprotect(src.get(), 2);
 
-				WriteMemory<uint8_t>(src, 0xEB, false);
-				WriteMemory<uint8_t>(src + 1, (uint8_t)MakeRelativeOffset(src, dst, 2), false);
-				break;
-			}
-			case sizeof(uint16_t) :
-			case sizeof(uint32_t) :
-			{
-				if (vp)
-					x.unprotect(src.get(), 5);
-
-				WriteMemory<uint8_t>(src, 0xE9, false);
-				WriteMemory<uint32_t>(src + 1, (uint32_t)MakeRelativeOffset(src, dst, 5), false);
-				break;
-			}
-			case sizeof(uint64_t) :
-			{
-				if (vp)
-					x.unprotect(src.get(), 6 + sizeof(void*));
-
-				WriteMemory<uint16_t>(src, 0x25FF, false); // jmp ?word ptr
-				WriteMemory<uint32_t>(src + 2, 0, false);  // [ip+0]
-
-				WriteMemory<uintptr_t>(src + 6, dst.get(), false);
-				break;
-			}
-			default:
-				// SAFEHOOK_THROW("Invalid distance for JMP instruction!"); // this should never happen since we check the distance type size beforehand // +: Should we really throw an exception here?
-				break;
+			WriteMemory<uint8_t>(src, 0xEB, false);
+			WriteMemory<uint8_t>(src + 1, (uint8_t)(int8_t)rel2, false);
 		}
+#if SAFEHOOK_X64
+		else if (rel5 >= INT32_MIN && rel5 <= INT32_MAX)
+#else
+		else
+#endif
+		{
+			if (vp)
+				x.unprotect(src.get(), 5);
+
+			WriteMemory<uint8_t>(src, 0xE9, false);
+			WriteMemory<uint32_t>(src + 1, (uint32_t)(int32_t)rel5, false);
+		}
+#if SAFEHOOK_X64
+		else
+		{
+			if (vp)
+				x.unprotect(src.get(), 6 + sizeof(void*));
+
+			WriteMemory<uint16_t>(src, 0x25FF, false); // jmp qword ptr [rip+0]
+			WriteMemory<uint32_t>(src + 2, 0, false);
+
+			WriteMemory<uintptr_t>(src + 6, dst.get(), false);
+		}
+#endif
 
 		return prev;
 	}
@@ -2853,42 +2971,38 @@ namespace SafeHook
 	// Make a call in the source address to the destination address. Returns the previous destination of the call.
 	inline uintptr_t MakeCALL(SafeAddress src, SafeAddress dst, bool vp = true)
 	{
-		uintptr_t prev = GetBranchDestination(src);
-		size_t typeSize = GetDistanceTypeSize(src, dst);
+		hde_s disasm = { 0 };
+		HDE_DISASM((uint8_t*)src.get(), &disasm);
+		uintptr_t prev = (disasm.flags & F_ERROR) ? 0 : GetBranchDestination(src);
+
+		intptr_t rel5 = (intptr_t)(dst.get() - (src.get() + 5));
 
 		scoped_unprotect x;
 
-		switch (typeSize)
+#if SAFEHOOK_X64
+		if (rel5 >= INT32_MIN && rel5 <= INT32_MAX)
+#endif
 		{
-			case sizeof(uint8_t) :
-			case sizeof(uint16_t) :
-			case sizeof(uint32_t) :
-			{
-				if (vp)
-					x.unprotect(src.get(), 5);
+			if (vp)
+				x.unprotect(src.get(), 5);
 
-				WriteMemory<uint8_t>(src, 0xE8, false);
-				WriteMemory<uint32_t>(src + 1, (uint32_t)MakeRelativeOffset(src, dst, 5), false);
-				break;
-			}
-			case sizeof(uint64_t) :
-			{
-				if (vp)
-					x.unprotect(src.get(), 8 + sizeof(void*));
-
-				WriteMemory<uint16_t>(src + 1, 0x15FF, false); // call ?word ptr
-				WriteMemory<uint32_t>(src + 2, 2, false);	   // [ip+2]
-
-				WriteMemory<uint16_t>(src + 6, 0xEB | (sizeof(void*) << 8), false); // skip pointer to continue execution after call
-
-				WriteMemory<uintptr_t>(src + 8, dst.get(), false);
-
-				break;
-			}
-			default:
-				// SAFEHOOK_THROW("Invalid distance for CALL instruction!"); // +: Should we really throw an exception here?
-				break;
+			WriteMemory<uint8_t>(src, 0xE8, false);
+			WriteMemory<uint32_t>(src + 1, (uint32_t)(int32_t)rel5, false);
 		}
+#if SAFEHOOK_X64
+		else
+		{
+			if (vp)
+				x.unprotect(src.get(), 8 + sizeof(void*));
+
+			WriteMemory<uint16_t>(src, 0x15FF, false); // call qword ptr [rip+2]
+			WriteMemory<uint32_t>(src + 2, 2, false);
+
+			WriteMemory<uint16_t>(src + 6, 0xEB | (sizeof(void*) << 8), false); // skip pointer to continue execution after call
+
+			WriteMemory<uintptr_t>(src + 8, dst.get(), false);
+		}
+#endif
 
 		return prev;
 	}
@@ -2956,13 +3070,13 @@ namespace SafeHook
 			CHECK_ERROR(disasm);
 
 			uint8_t* p = (uint8_t*)src.get() + readOffs;
-			if ((*p >= 0x70 && *p <= 0x7F))
+			if ((*p >= 0x70 && *p <= 0x7F) || (*p == 0x0F && (p[1] >= 0x80 && p[1] <= 0x8F)))
 			{
 #if SAFEHOOK_X64
 				uintptr_t branchDest = GetBranchDestination(p);
 
 				size_t range = GetDistanceTypeSize(p + 2, (uint8_t*)branchDest);
-				size_t jmpSize = (range == sizeof(uint32_t)) ? 5 : 14;
+				size_t jmpSize = (range <= sizeof(uint32_t)) ? 5 : 14;
 
 				size += 2 + jmpSize;
 #else
@@ -2980,6 +3094,10 @@ namespace SafeHook
 				{
 					size += SAFEHOOK_BY_ARCH(5, 14) + 2 + disasm.len;
 				}
+				else
+				{
+					size += disasm.len;
+				}
 			}
 			else if (*p == 0xE9 || *p == 0xE8 || *p == 0xEB) // jmp or call or jmp short
 			{
@@ -2994,8 +3112,8 @@ namespace SafeHook
 			else if (disasm.flags & F_MODRM && (disasm.modrm & 0xC7) == 0x05)
 			{
 #if SAFEHOOK_X64
-				uint64_t absTarget = *(uint32_t*)(p + disasm.len + disasm.disp.disp32);
-				int64_t newDisp = absTarget - (uintptr_t)(p + disasm.len);
+				uint64_t absTarget = (uint64_t)(p + disasm.len + (int32_t)disasm.disp.disp32);
+				int64_t newDisp = (int64_t)absTarget - (int64_t)(uintptr_t)(p + disasm.len);
 
 				uint8_t immSize = 0;
 				if (disasm.flags & F_IMM8)       immSize = 1;
@@ -3093,13 +3211,11 @@ namespace SafeHook
 			uint8_t* p = src + readOffs;
 			uint8_t* q = dst + writeOffs;
 
-			size_t typeSize = GetDistanceTypeSize(p, dst + writeOffs);
-
 			if ((*p >= 0x70 && *p <= 0x7F) || (*p == 0x0F && (p[1] >= 0x80 && p[1] <= 0x8F)))
 			{
 				uintptr_t branchDest = GetBranchDestination(p);
 #if SAFEHOOK_X64
-				if (typeSize == sizeof(uint64_t))
+				if (GetDistanceTypeSize(q + 6, branchDest) == sizeof(uint64_t))
 				{
 					size_t jmpSize = GetJmpInstructionSize(q + 2, branchDest);
 
@@ -3146,8 +3262,8 @@ namespace SafeHook
 
 				*(q + disasm.len - 1) = 2; // skip over short jmp instruction
 
-				MakeJMP(q + disasm.len, q + disasm.len + jmpSize, false);
-				MakeJMP(q + disasm.len + 2, branchDest, false); // go to loop, if the look is taken, offset allows us to do that
+				MakeJMP(q + disasm.len, q + disasm.len + 2 + jmpSize, false);
+				MakeJMP(q + disasm.len + 2, branchDest, false); // go to loop, if the loop is taken, offset allows us to do that
 
 				writeOffs += disasm.len + jmpSize + 2;
 			}
@@ -3179,7 +3295,7 @@ namespace SafeHook
 				uintptr_t branchDest = GetBranchDestination(p);
 
 #if SAFEHOOK_X64
-				if (typeSize == sizeof(uint64_t))
+				if (GetDistanceTypeSize(q + 5, branchDest) == sizeof(uint64_t))
 				{
 					WriteMemory<uint16_t>(q, *p == 0xE8 ? 0x15FF : 0x25FF, false); // call or jmp qword ptr
 					WriteMemory<uint32_t>(q + 2, *p == 0xE8 ? 2 : 0, false);	   // RIP relative addressing
@@ -3203,60 +3319,38 @@ namespace SafeHook
 					if (*p != 0xEB) // jmp or call
 					{
 						WriteMemory<uint8_t>(q, *p, false); // copy the jmp/call opcode
-						WriteMemory<uint32_t>(q + 1, MakeRelativeOffset(q, branchDest, 5), false);
+						WriteMemory<uint32_t>(q + 1, (uint32_t)MakeRelativeOffset(q, branchDest, 5), false);
 					}
 					else // jmp short
 					{
 						WriteMemory<uint8_t>(q, 0xE9, false); // convert to jmp long
-						WriteMemory<uint32_t>(q + 1, MakeRelativeOffset(q, branchDest, 5), false);
+						WriteMemory<uint32_t>(q + 1, (uint32_t)MakeRelativeOffset(q, branchDest, 5), false);
 					}
 
 					writeOffs += 5;
 				}
 #else
-				if (typeSize == sizeof(uint64_t)) // possible upper 2GB bound
+				if (*p != 0xEB) // jmp or call
 				{
-					WriteMemory<uint16_t>(q, *p == 0xE8 ? 0x15FF : 0x25FF, false); // call or jmp dword ptr
-					WriteMemory<uint32_t>(q + 2, *p == 0xE8 ? 2 : 0, false);	   // EIP relative addressing
-
-					if (*p == 0xE8) // call
-					{
-						WriteMemory<uint16_t>(q + 6, 0x04EB, false); // in case we return after our call we skip the 4 bytes of the pointer -> jmp +4
-						WriteMemory<uint32_t>(q + 8, (uint32_t)branchDest, false);
-
-						writeOffs += 12;
-					}
-					else // jmp
-					{
-						WriteMemory<uint32_t>(q + 6, (uint32_t)branchDest, false);
-
-						writeOffs += 10;
-					}
+					WriteMemory<uint8_t>(q, *p, false); // copy the jmp/call opcode
+					WriteMemory<uint32_t>(q + 1, (uint32_t)MakeRelativeOffset(q, branchDest, 5), false);
 				}
-				else
+				else // jmp short
 				{
-					if (*p != 0xEB) // jmp or call
-					{
-						WriteMemory<uint8_t>(q, *p, false); // copy the jmp/call opcode
-						WriteMemory<uint32_t>(q + 1, MakeRelativeOffset(q, branchDest, 5), false);
-					}
-					else // jmp short
-					{
-						WriteMemory<uint8_t>(q, 0xE9, false); // convert to jmp long
-						WriteMemory<uint32_t>(q + 1, MakeRelativeOffset(q, branchDest, 5), false);
-					}
-
-					writeOffs += 5;
+					WriteMemory<uint8_t>(q, 0xE9, false); // convert to jmp long
+					WriteMemory<uint32_t>(q + 1, (uint32_t)MakeRelativeOffset(q, branchDest, 5), false);
 				}
+
+				writeOffs += 5;
 #endif
 			}
 #if SAFEHOOK_X64
 			else if (disasm.flags & F_MODRM && (disasm.modrm & 0xC7) == 0x05) // RIP relative addressing only for x64
 			{
-				uint32_t oldDisp = disasm.disp.disp32;
+				int32_t oldDisp = (int32_t)disasm.disp.disp32;
 
 				uint64_t absTarget = (uint64_t)(p + disasm.len + oldDisp);
-				int64_t newDisp = absTarget - (uint64_t)(q + disasm.len);
+				int64_t newDisp = (int64_t)absTarget - (int64_t)(uint64_t)(q + disasm.len);
 
 				uint8_t immSize = 0;
 				if (disasm.flags & F_IMM8)       immSize = 1;
@@ -3289,15 +3383,23 @@ namespace SafeHook
 					uint32_t modrmOffset = dispOffset - 1;
 
 					// Copy prefixes and opcodes before ModR/M
-					memcpy(dst + writeOffs, src + readOffs, modrmOffset);
+					uint8_t* instrStart = dst + writeOffs;
+					memcpy(instrStart, src + readOffs, modrmOffset);
 					writeOffs += modrmOffset;
 
 					// Ensure REX.B is 0 so scratchReg maps to RAX (0) or RCX (1), not R8/R9
 					if (disasm.rex)
 					{
-						// REX prefix is located at the REX position; clear REX.B (bit 0)
-						uint8_t* pRex = dst + (writeOffs - modrmOffset) + disasm.rex_offset;
-						*pRex &= ~0x01;
+						for (uint32_t k = 0; k < modrmOffset; ++k)
+						{
+							uint8_t b = instrStart[k];
+							if (b == 0x66 || b == 0x67 || b == 0xF0 || b == 0xF2 || b == 0xF3 ||
+								b == 0x26 || b == 0x2E || b == 0x36 || b == 0x3E || b == 0x64 || b == 0x65)
+								continue;
+							if ((b & 0xF0) == 0x40)
+								instrStart[k] &= ~0x01;
+							break;
+						}
 					}
 
 					// Rewrite ModR/M byte: keep 'reg' (bits 3-5), clear mod (bits 6-7), set r/m to scratchReg
@@ -3449,7 +3551,7 @@ namespace SafeHook
 		// original code (copied from target)
 		// jmp exit
 		// trampolineEntry:
-		// jmp hook
+		// jmp hook					// just make sure to jmp into the m_exit or m_trampoline
 		// target:
 		// jmp trampolineEntry
 		// exit:
@@ -3505,10 +3607,8 @@ namespace SafeHook
 			if (!m_trampoline)
 				SAFEHOOK_THROW("Failed to allocate memory for trampoline!");
 
-			bTrampolineCreated = true;
-
 			if (coverSize)
-				m_coveredSize = coverSize;
+				m_coveredSize = size;
 			else
 				m_coveredSize = size;
 
@@ -3542,7 +3642,7 @@ namespace SafeHook
 				Enable();
 		}
 
-		InlineHook(void* pTarget, void* pHook, size_t coverSize = 0)
+		InlineHook(void* pTarget, void* pHook, size_t coverSize = 0) : InlineHook()
 		{
 			try
 			{
@@ -3662,7 +3762,7 @@ namespace SafeHook
 					originalSize = GetByteCodeLength(m_target, 14);
 					m_originalBytes.store(m_target, originalSize); // yay, 14 bytes
 
-					pPage = g_pageController.alloc(trampolineSize + 14);
+					pPage = g_pageController.alloc(trampolineSize + 14 * 2);
 				}
 #endif
 				m_trampoline = (unsigned char*)pPage;
@@ -3756,7 +3856,7 @@ namespace SafeHook
 			}
 		}
 
-		Hook(void* pTarget, void* pHook, bool bEnable = true, void** pOriginal = nullptr)
+		Hook(void* pTarget, void* pHook, bool bEnable = true, void** pOriginal = nullptr) : Hook()
 		{
 			try 
 			{
@@ -3773,7 +3873,7 @@ namespace SafeHook
 			}
 		}
 
-		Hook(void* pTarget, void* pHook, void** pOriginal)
+		Hook(void* pTarget, void* pHook, void** pOriginal) : Hook()
 		{
 			try
 			{
@@ -3795,7 +3895,6 @@ namespace SafeHook
 
 		void Enable()
 		{
-			m_state.bEnabled = true;
 			if (m_state.bTrampolineCreated && !m_state.bTrampolineLinked)
 			{
 				SyncLock([&](Vector<DWORD>& threadIds)
@@ -3809,12 +3908,12 @@ namespace SafeHook
 				});
 
 				m_state.bTrampolineLinked = true;
+				m_state.bEnabled = true;
 			}
 		}
 
 		void Disable()
 		{
-			m_state.bEnabled = false;
 			if (m_state.bTrampolineCreated && m_state.bTrampolineLinked)
 			{
 				SyncLock([&](Vector<DWORD>& threadIds)
@@ -3822,10 +3921,11 @@ namespace SafeHook
 					m_originalBytes.restore(false); // Must ensure that address is valid
 					FlushInstructionCache(GetCurrentProcess(), m_target, m_originalBytes.size);
 
-					RedirectThreads(threadIds, m_trampolineEntry, m_trampolineSize, m_target);
+					RedirectThreads(threadIds, m_trampolineEntry, m_originalBytes.size, m_target);
 				});
 
 				m_state.bTrampolineLinked = false;
+				m_state.bEnabled = false;
 			}
 		}
 
@@ -4042,7 +4142,7 @@ namespace SafeHook
 	{
 		__declspec(allocate(".text")) static char fnc[] = {0x9Ci8, 0x48i8, 0x31i8, 0xC0i8, 0x48i8, 0x8Bi8, 0x04i8, 0x24i8, 0x9Di8, 0xC3i8}; // pushfq; xor rax, rax; mov rax, [rsp]; popfq; ret
 
-		return ((RFLAGS(__fastcall*)())(void*)fnc))();
+		return ((RFLAGS(__fastcall*)())(void*)fnc)();
 	}
 
 	SAFEHOOK_FORCEINLINE void SetFlags(RFLAGS flags)
@@ -4360,7 +4460,7 @@ namespace SafeHook
 
 		REG& eax() { return *(REG*)(saved_esp.i32); }
 		EFLAGS& eflags() { return *(EFLAGS*)(saved_esp.i32 + 4); }
-		const REG esp() const { return (REG)(saved_esp.i32 + 0xC); } // you are not allowed to modify stack pointer
+		const REG esp() const { REG r; r.Set(saved_esp.i32 + 0xC); return r; } // you are not allowed to modify stack pointer
 
 		XMMREG& xmm(int i _In_range_(0, 7)) { return FPUandSSE.xmm[i]; }
 		FPUREG& st(int i _In_range_(-1, 7))
@@ -4397,7 +4497,7 @@ namespace SafeHook
 
 		REG& rax() { return *(REG*)(saved_rsp.i64); }
 		RFLAGS& rflags() { return *(RFLAGS*)(saved_rsp.i64 + 8); }
-		const REG rsp() const { return (REG)(saved_rsp.i64 + 0x18); } // you are not allowed to modify stack pointer
+		const REG rsp() const { REG r; r.Set(saved_rsp.i64 + 0x18); return r; } // you are not allowed to modify stack pointer
 
 		XMMREG& xmm(int i _In_range_(0, 15)) { return FPUandSSE.xmm[i]; }
 		FPUREG& st(int i _In_range_(-1, 7))
@@ -4410,7 +4510,7 @@ namespace SafeHook
 
 		uintptr_t& return_address() { return *(uintptr_t*)(saved_rsp.i64 + 0x10); }
 		void set_return_address(uintptr_t addr) { return_address() = addr; }
-	};
+	} CTX;
 #endif
 	// Can be used in cave or in mid-function hooking
 	// If you can place it in instead of the opcode with 5 bytes length you won't need to use MidAsmHook(which uses trampoline for safety)
@@ -4427,13 +4527,25 @@ namespace SafeHook
 		MidAsmHookUnsafe(SafeAddress address_of_cave, void(__cdecl* hook_func)(CTX&))
 		{
 			cave_address = address_of_cave;
+#if SAFEHOOK_X64
+			hook_bytes = (unsigned char*)g_pageController.allocNear(cave_address, sizeof(asm_data) + g_JmpInstructionSize);
+			if (!hook_bytes)
+				hook_bytes = (unsigned char*)g_pageController.alloc(sizeof(asm_data) + g_JmpInstructionSize);
+#else
 			hook_bytes = (unsigned char*)g_pageController.alloc(sizeof(asm_data) + g_JmpInstructionSize); // allocate memory for the hook code and the jump back to the original function
+#endif
 			if (!hook_bytes)
 				SAFEHOOK_THROW("Failed to allocate memory for hook bytes!");
 
 			memcpy(hook_bytes, asm_data, sizeof(asm_data));
 			MakeJMP(hook_bytes + sizeof(asm_data), hook_func, false);
 
+			size_t callSize = 5;
+#if SAFEHOOK_X64
+			if (GetDistanceTypeSize(cave_address, hook_bytes) == sizeof(uint64_t))
+				callSize = 16;
+#endif
+			original_cave_bytes.store(cave_address, callSize);
 			MakeCALL(cave_address, hook_bytes);
 		}
 
@@ -4488,35 +4600,35 @@ namespace SafeHook
 			void handleTrampoline(uintptr_t _address, size_t& orig_size, bool bTryAllocNear = true))
 		{
 			size_t guessedTrampSize = GetTrampolineSize(_address);
+			constexpr size_t callReservedSize = SAFEHOOK_BY_ARCH(5, 16);
 #if SAFEHOOK_X64
 			if (bTryAllocNear)
 			{
-				trampoline = (unsigned char*)g_pageController.allocNear((void*)_address, guessedTrampSize + g_JmpInstructionSize * 2);
+				trampoline = (unsigned char*)g_pageController.allocNear((void*)_address, callReservedSize + guessedTrampSize + g_JmpInstructionSize);
 				orig_size = GetByteCodeLength((unsigned char*)_address, 5);
 				if (!trampoline)
 				{
-					trampoline = (unsigned char*)g_pageController.alloc(guessedTrampSize + g_JmpInstructionSize * 2);
+					trampoline = (unsigned char*)g_pageController.alloc(callReservedSize + guessedTrampSize + g_JmpInstructionSize);
 					orig_size = GetByteCodeLength((unsigned char*)_address, 14);
 				}
 			}
 			else
 #endif
 			{
-				trampoline = (unsigned char*)g_pageController.alloc(guessedTrampSize + g_JmpInstructionSize * 2);
+				trampoline = (unsigned char*)g_pageController.alloc(callReservedSize + guessedTrampSize + g_JmpInstructionSize);
 				orig_size = GetByteCodeLength((unsigned char*)_address, 5);
 			}
 			if (!this->trampoline)
 			{
 				SAFEHOOK_THROW_FORMAT("Failed to allocate memory for %p!", (void*)_address);
 			}
-			size_t jmpSize = GetJmpInstructionSize(trampoline, _address + guessedTrampSize);
 
-			MakeNOP(trampoline, jmpSize, false);
+			MakeNOP(trampoline, callReservedSize, false);
 
 			size_t trampSize = 0;
-			size_t noJmpSize = CreateTrampoline((unsigned char*)_address, this->trampoline + jmpSize, &trampSize);
+			size_t noJmpSize = CreateTrampoline((unsigned char*)_address, this->trampoline + callReservedSize, &trampSize, orig_size);
 
-			exit_address = _address + noJmpSize + jmpSize;
+			exit_address = (uintptr_t)(this->trampoline + callReservedSize + noJmpSize);
 		}
 
 	public:
